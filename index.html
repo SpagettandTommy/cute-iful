@@ -133,6 +133,16 @@
   .post .foot { display: flex; justify-content: space-between; align-items: center; margin-top: 0.8rem; }
   .empty { text-align: center; color: var(--muted); padding: 2rem 1rem; }
   footer { text-align: center; color: var(--muted); font-size: 0.82rem; padding: 2rem 1rem 3rem; }
+  button.danger { background: #b3261e; }
+  button.danger:hover { background: #8f1d17; }
+  .admin-bar { text-align: center; margin-top: 1rem; }
+  .admin-on { color: #1e7a3c; font-weight: 700; font-size: 0.85rem; }
+  .hidden-tag {
+    display: inline-block; background: #fde8e8; color: #b3261e;
+    border: 1px solid #f3c2c0; border-radius: 999px;
+    font-size: 0.72rem; font-weight: 700; padding: 0.12rem 0.55rem;
+    vertical-align: middle; margin-left: 0.4rem;
+  }
 </style>
 </head>
 <body>
@@ -181,14 +191,98 @@
     <div class="feed" id="feed"><div class="empty">Nothing here yet — be the first to post.</div></div>
   </section>
 
+  <section id="hiddenSection" style="display:none">
+    <h2>Hidden (reported) posts</h2>
+    <div class="feed" id="hiddenFeed"><div class="empty">No hidden posts.</div></div>
+  </section>
+
 </main>
 <footer>
   Cute-iful is for adults 18+. Only post photos of yourself.<br>
   See something that shouldn't be here? Use the Report button.
+  <div class="admin-bar">
+    <button class="small ghost" id="adminBtn" onclick="toggleAdmin()">Admin</button>
+    <span class="admin-on" id="adminState"></span>
+  </div>
 </footer>
 
 <script>
 const $ = (id) => document.getElementById(id);
+
+let adminKey = sessionStorage.getItem('cuteiful_admin') || '';
+function isAdmin() { return !!adminKey; }
+
+function updateAdminUI() {
+  $('adminBtn').textContent = isAdmin() ? 'Exit admin' : 'Admin';
+  $('adminState').textContent = isAdmin() ? 'Admin mode on' : '';
+  $('hiddenSection').style.display = isAdmin() ? '' : 'none';
+}
+
+async function toggleAdmin() {
+  if (isAdmin()) {
+    adminKey = '';
+    sessionStorage.removeItem('cuteiful_admin');
+    updateAdminUI();
+    loadAll();
+    return;
+  }
+  const key = prompt('Enter your admin key:');
+  if (!key) return;
+  const res = await fetch('/api/admin/hidden', { headers: { 'x-admin-key': key } });
+  if (!res.ok) {
+    alert('That admin key was not accepted.');
+    return;
+  }
+  adminKey = key;
+  sessionStorage.setItem('cuteiful_admin', key);
+  updateAdminUI();
+  loadAll();
+}
+
+async function deletePost(btn) {
+  const card = btn.closest('.post');
+  if (!confirm('Delete this post permanently?')) return;
+  const res = await fetch(`/api/posts/${card.dataset.id}`, {
+    method: 'DELETE',
+    headers: { 'x-admin-key': adminKey },
+  });
+  if (res.ok) {
+    loadAll();
+  } else if (res.status === 403) {
+    alert('Admin key rejected. Signing out of admin mode.');
+    adminKey = '';
+    sessionStorage.removeItem('cuteiful_admin');
+    updateAdminUI();
+    loadAll();
+  } else {
+    alert('Could not delete that post.');
+  }
+}
+
+async function loadHidden() {
+  if (!isAdmin()) return;
+  const res = await fetch('/api/admin/hidden', { headers: { 'x-admin-key': adminKey } });
+  if (!res.ok) return;
+  const data = await res.json();
+  const posts = data.posts || [];
+  const el = $('hiddenFeed');
+  if (!posts.length) {
+    el.innerHTML = '<div class="empty">No hidden posts.</div>';
+    return;
+  }
+  el.innerHTML = posts.map(p => `
+    <div class="card post" data-id="${p.id}">
+      <img class="photo" src="${p.photo}" alt="Photo posted by ${esc(p.name)}">
+      <div class="body">
+        <h3>${esc(p.name)}<span class="hidden-tag">HIDDEN</span></h3>
+        ${p.caption ? `<div class="caption">${esc(p.caption)}</div>` : ''}
+        <div class="foot">
+          <span class="msg" style="margin:0"></span>
+          <button class="small danger" onclick="deletePost(this)">Delete</button>
+        </div>
+      </div>
+    </div>`).join('');
+}
 
 function esc(s) {
   const d = document.createElement('div');
@@ -203,6 +297,7 @@ async function loadAll() {
   ]);
   renderBoard(boardRes.board || []);
   renderFeed(feedRes.posts || []);
+  loadHidden();
 }
 
 function renderBoard(board) {
@@ -246,6 +341,7 @@ function renderFeed(posts) {
         </div>
         <div class="foot">
           <span class="msg rate-msg" style="margin:0"></span>
+          ${isAdmin() ? '<button class="small danger" onclick="deletePost(this)">Delete</button>' : ''}
           <button class="small ghost" onclick="report(this)">Report</button>
         </div>
       </div>
@@ -309,6 +405,7 @@ $('postForm').addEventListener('submit', async (e) => {
   }
 });
 
+updateAdminUI();
 loadAll();
 </script>
 </body>
