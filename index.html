@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Cute-iful — Cute Meets Beautiful</title>
+<title>Cute-iful Cats — Cute Meets Beautiful</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,900&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
@@ -147,19 +147,19 @@
 </head>
 <body>
 <header>
-  <h1>Cute-iful</h1>
-  <p>Cute meets beautiful. Post your own photo — the ones that land right in the middle wear the crown.</p>
+  <h1>Cute-iful Cats</h1>
+  <p>Cute meets beautiful. Post your cat — the ones that land right in the middle wear the crown.</p>
 </header>
 <main>
 
   <section>
-    <h2>Post your photo</h2>
+    <h2>Post your cat</h2>
     <div class="card">
       <form id="postForm">
-        <label for="photo">Your photo</label>
+        <label for="photo">Your cat's photo</label>
         <input type="file" id="photo" accept="image/*" required>
-        <label for="name">Display name</label>
-        <input type="text" id="name" maxlength="40" placeholder="e.g. Alex" required>
+        <label for="name">Cat's name</label>
+        <input type="text" id="name" maxlength="40" placeholder="e.g. Tommy" required>
         <label for="caption">Caption (optional)</label>
         <textarea id="caption" rows="2" maxlength="200" placeholder="Say something..."></textarea>
         <label>Your opening rating</label>
@@ -169,11 +169,11 @@
         </div>
         <div class="check">
           <input type="checkbox" id="confirmSelf" required>
-          <label for="confirmSelf" style="margin:0">This photo is of me. I'm posting my own picture.</label>
+          <label for="confirmSelf" style="margin:0">This is my cat, or I have the owner's permission to post this photo.</label>
         </div>
         <div class="check">
           <input type="checkbox" id="confirmAdult" required>
-          <label for="confirmAdult" style="margin:0">I'm 18 or older.</label>
+          <label for="confirmAdult" style="margin:0">This photo is safe for all ages.</label>
         </div>
         <button type="submit">Post it</button>
         <div class="msg" id="formMsg"></div>
@@ -183,12 +183,12 @@
 
   <section>
     <h2>The Cute-iful Board</h2>
-    <div class="card" id="board"><div class="empty">No crowned photos yet. The first Cute-iful could be yours.</div></div>
+    <div class="card" id="board"><div class="empty">No crowned cats yet. The first Cute-iful cat could be yours.</div></div>
   </section>
 
   <section>
-    <h2>Fresh faces</h2>
-    <div class="feed" id="feed"><div class="empty">Nothing here yet — be the first to post.</div></div>
+    <h2>Fresh whiskers</h2>
+    <div class="feed" id="feed"><div class="empty">Nothing here yet — be the first to post your cat.</div></div>
   </section>
 
   <section id="hiddenSection" style="display:none">
@@ -198,7 +198,7 @@
 
 </main>
 <footer>
-  Cute-iful is for adults 18+. Only post photos of yourself.<br>
+  Cute-iful Cats is for cat lovers of all ages. Only post cats you have permission to share.<br>
   See something that shouldn't be here? Use the Report button.
   <div class="admin-bar">
     <button class="small ghost" id="adminBtn" onclick="toggleAdmin()">Admin</button>
@@ -272,7 +272,7 @@ async function loadHidden() {
   }
   el.innerHTML = posts.map(p => `
     <div class="card post" data-id="${p.id}">
-      <img class="photo" src="${p.photo}" alt="Photo posted by ${esc(p.name)}">
+      <img class="photo" src="${p.photo}" alt="Photo of ${esc(p.name)}">
       <div class="body">
         <h3>${esc(p.name)}<span class="hidden-tag">HIDDEN</span></h3>
         ${p.caption ? `<div class="caption">${esc(p.caption)}</div>` : ''}
@@ -303,7 +303,7 @@ async function loadAll() {
 function renderBoard(board) {
   const el = $('board');
   if (!board.length) {
-    el.innerHTML = '<div class="empty">No crowned photos yet. The first Cute-iful could be yours.</div>';
+    el.innerHTML = '<div class="empty">No crowned cats yet. The first Cute-iful cat could be yours.</div>';
     return;
   }
   el.innerHTML = board.map((p, i) => `
@@ -320,12 +320,12 @@ function renderBoard(board) {
 function renderFeed(posts) {
   const el = $('feed');
   if (!posts.length) {
-    el.innerHTML = '<div class="empty">Nothing here yet — be the first to post.</div>';
+    el.innerHTML = '<div class="empty">Nothing here yet — be the first to post your cat.</div>';
     return;
   }
   el.innerHTML = posts.map(p => `
     <div class="card post" data-id="${p.id}">
-      <img class="photo" src="${p.photo}" alt="Photo posted by ${esc(p.name)}">
+      <img class="photo" src="${p.photo}" alt="Photo of ${esc(p.name)}">
       <div class="body">
         <h3>${esc(p.name)}${p.isCuteiful ? '<span class="crown">CUTE-IFUL</span>' : ''}</h3>
         ${p.caption ? `<div class="caption">${esc(p.caption)}</div>` : ''}
@@ -394,7 +394,7 @@ $('postForm').addEventListener('submit', async (e) => {
   const res = await fetch('/api/posts', { method: 'POST', body: fd });
   const data = await res.json().catch(() => ({}));
   if (res.ok) {
-    msg.textContent = 'Posted! Find it below and share the site so others can rate it.';
+    msg.textContent = 'Posted! Find your cat below and share the site so others can rate it.';
     msg.className = 'msg ok';
     e.target.reset();
     $('opening').value = 50;

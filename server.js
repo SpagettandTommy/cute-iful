@@ -95,18 +95,19 @@ app.get('/api/leaderboard', (req, res) => {
   res.json({ board });
 });
 
-// Create a post. The poster confirms the photo is of themselves and they are 18+.
+// Create a post. The poster confirms the photo is their cat (or they have
+// the owner's permission) and that it is safe for all ages.
 app.post('/api/posts', upload.single('photo'), (req, res) => {
   const { name, caption, rating, confirmSelf, confirmAdult } = req.body;
   if (!req.file) return res.status(400).json({ error: 'Please choose a photo.' });
   if (!name || !name.trim()) return res.status(400).json({ error: 'Please add a display name.' });
   if (confirmSelf !== 'true') {
     fs.unlink(req.file.path, () => {});
-    return res.status(400).json({ error: 'You can only post a photo of yourself.' });
+    return res.status(400).json({ error: 'You can only post a cat you have permission to share.' });
   }
   if (confirmAdult !== 'true') {
     fs.unlink(req.file.path, () => {});
-    return res.status(400).json({ error: 'Cute-iful is for adults 18 and older.' });
+    return res.status(400).json({ error: 'Please confirm this photo is safe for all ages.' });
   }
   const opening = Number(rating);
   const post = {
