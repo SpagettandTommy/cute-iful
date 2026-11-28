@@ -1,6 +1,10 @@
-// Cute-iful — a self-posted photo rating site.
-// People post their OWN photos and rate them on a cute <-> beautiful spectrum.
-// Photos that hold near a 50/50 split across 3+ ratings earn the Cute-iful crown.
+// Cute-iful Cats — a cat photo rating site.
+// People post their cats and rate them on a cute <-> beautiful spectrum.
+// Cats that hold near a 50/50 split across 3+ ratings earn the Cute-iful crown.
+//
+// Storage: when DATABASE_URL (Postgres) and CLOUDINARY_URL are set, posts
+// and photos live in those services and survive redeploys. Without them the
+// app falls back to local files (data.json + uploads/) for local testing.
 
 const express = require('express');
 const multer = require('multer');
@@ -18,7 +22,39 @@ const DATA_FILE = path.join(__dirname, 'data.json');
 const UPLOAD_DIR = path.join(__dirname, 'uploads');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
-// ---------- data ----------
+// ---------- persistent storage (optional) ----------
+const USE_DB = Boolean(process.env.DATABASE_URL);
+const USE_CLOUDINARY = Boolean(process.env.CLOUDINARY_URL);
+
+let pool = null;
+if (USE_DB) {
+  const { Pool } = require('pg');
+  pool = new Pool({
+    connectionString: process.env.DATABASE_URL,
+    ssl: { rejectUnauthorized: false },
+  });
+  pool
+    .query(
+      `CREATE TABLE IF NOT EXISTS posts (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        caption TEXT NOT NULL DEFAULT '',
+        photo TEXT NOT NULL,
+        photo_public_id TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        ratings JSONB NOT NULL DEFAULT '[]'::jsonb,
+        reports INTEGER NOT NULL DEFAULT 0
+      )`
+    )
+    .catch((err) => console.error('Database setup failed:', err.message));
+}
+
+let cloudinary = null;
+if (USE_CLOUDINARY) {
+  cloudinary = require('cloudinary').v2; // reads CLOUDINARY_URL from env
+}
+
+// ---------- data layer ----------
 function loadData() {
   try {
     return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
@@ -28,6 +64,91 @@ function loadData() {
 }
 function saveData(data) {
   fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2));
+}
+
+function rowToPost(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    caption: row.caption,
+    photo: row.photo,
+    photoPublicId: row.photo_public_id,
+    createdAt: new Date(row.created_at).toISOString(),
+    ratings: Array.isArray(row.ratings) ? row.ratings : [],
+    reports: row.reports || 0,
+  };
+}
+
+async function listPosts() {
+  if (USE_DB) {
+    const { rows } = await pool.query('SELECT * FROM posts ORDER BY created_at DESC');
+    return rows.map(rowToPost);
+  }
+  return loadData().posts;
+}
+
+async function getPost(id) {
+  if (USE_DB) {
+    const { rows } = await pool.query('SELECT * FROM posts WHERE id = $1', [id]);
+    return rows.length ? rowToPost(rows[0]) : null;
+  }
+  return loadData().posts.find((p) => p.id === id) || null;
+}
+
+async function insertPost(post) {
+  if (USE_DB) {
+    await pool.query(
+      `INSERT INTO posts (id, name, caption, photo, photo_public_id, created_at, ratings, reports)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)`,
+      [
+        post.id,
+        post.name,
+        post.caption,
+        post.photo,
+        post.photoPublicId || null,
+        post.createdAt,
+        JSON.stringify(post.ratings),
+        post.reports,
+      ]
+    );
+    return;
+  }
+  const data = loadData();
+  data.posts.push(post);
+  saveData(data);
+}
+
+async function updatePost(post) {
+  if (USE_DB) {
+    await pool.query('UPDATE posts SET ratings = $2::jsonb, reports = $3 WHERE id = $1', [
+      post.id,
+      JSON.stringify(post.ratings),
+      post.reports,
+    ]);
+    return;
+  }
+  const data = loadData();
+  const idx = data.posts.findIndex((p) => p.id === post.id);
+  if (idx !== -1) {
+    data.posts[idx] = post;
+    saveData(data);
+  }
+}
+
+async function deletePost(post) {
+  if (USE_DB) {
+    await pool.query('DELETE FROM posts WHERE id = $1', [post.id]);
+  } else {
+    const data = loadData();
+    data.posts = data.posts.filter((p) => p.id !== post.id);
+    saveData(data);
+    if (post.photo && post.photo.startsWith('/uploads/')) {
+      fs.unlink(path.join(UPLOAD_DIR, path.basename(post.photo)), () => {});
+    }
+  }
+  if (USE_CLOUDINARY && post.photoPublicId) {
+    cloudinary.uploader.destroy(post.photoPublicId).catch(() => {});
+  }
 }
 
 // Slider scale: 0 = fully cute, 100 = fully beautiful. 50 = perfect balance.
@@ -41,7 +162,7 @@ function summarize(post) {
     id: post.id,
     name: post.name,
     caption: post.caption,
-    photo: '/uploads/' + post.photo,
+    photo: post.photo,
     createdAt: post.createdAt,
     ratingCount: count,
     avg: avg === null ? null : Math.round(avg * 10) / 10,
@@ -53,19 +174,31 @@ function summarize(post) {
 
 // ---------- uploads ----------
 const upload = multer({
-  storage: multer.diskStorage({
-    destination: UPLOAD_DIR,
-    filename: (req, file, cb) => {
-      const ext = path.extname(file.originalname).toLowerCase();
-      cb(null, crypto.randomUUID() + ext);
-    },
-  }),
+  storage: USE_CLOUDINARY
+    ? multer.memoryStorage()
+    : multer.diskStorage({
+        destination: UPLOAD_DIR,
+        filename: (req, file, cb) => {
+          const ext = path.extname(file.originalname).toLowerCase();
+          cb(null, crypto.randomUUID() + ext);
+        },
+      }),
   limits: { fileSize: 8 * 1024 * 1024 }, // 8 MB
   fileFilter: (req, file, cb) => {
     if (/^image\/(jpeg|png|webp|gif)$/.test(file.mimetype)) cb(null, true);
     else cb(new Error('Only image files (JPG, PNG, WebP, GIF) are allowed.'));
   },
 });
+
+function uploadToCloudinary(buffer) {
+  return new Promise((resolve, reject) => {
+    const stream = cloudinary.uploader.upload_stream(
+      { folder: 'cuteifulcats', resource_type: 'image' },
+      (err, result) => (err ? reject(err) : resolve(result))
+    );
+    stream.end(buffer);
+  });
+}
 
 app.use(express.json());
 app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
@@ -75,102 +208,145 @@ app.use(express.static(path.join(__dirname, 'public')));
 // ---------- API ----------
 
 // List posts (newest first). Posts with 3+ reports are hidden pending review.
-app.get('/api/posts', (req, res) => {
-  const data = loadData();
-  const posts = data.posts
-    .filter((p) => (p.reports || 0) < 3)
-    .map(summarize)
-    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-  res.json({ posts });
+app.get('/api/posts', async (req, res) => {
+  try {
+    const posts = (await listPosts())
+      .filter((p) => (p.reports || 0) < 3)
+      .map(summarize)
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    res.json({ posts });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Something went wrong loading posts.' });
+  }
 });
 
 // Leaderboard: top 5 by balance score (needs at least 3 ratings).
-app.get('/api/leaderboard', (req, res) => {
-  const data = loadData();
-  const board = data.posts
-    .filter((p) => (p.reports || 0) < 3)
-    .map(summarize)
-    .filter((p) => p.ratingCount >= 3 && p.balance !== null)
-    .sort((a, b) => b.balance - a.balance)
-    .slice(0, 5);
-  res.json({ board });
+app.get('/api/leaderboard', async (req, res) => {
+  try {
+    const board = (await listPosts())
+      .filter((p) => (p.reports || 0) < 3)
+      .map(summarize)
+      .filter((p) => p.ratingCount >= 3 && p.balance !== null)
+      .sort((a, b) => b.balance - a.balance)
+      .slice(0, 5);
+    res.json({ board });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Something went wrong loading the board.' });
+  }
 });
 
 // Create a post. The poster confirms the photo is their cat (or they have
 // the owner's permission) and that it is safe for all ages.
-app.post('/api/posts', upload.single('photo'), (req, res) => {
-  const { name, caption, rating, confirmSelf, confirmAdult } = req.body;
-  if (!req.file) return res.status(400).json({ error: 'Please choose a photo.' });
-  if (!name || !name.trim()) return res.status(400).json({ error: 'Please add a display name.' });
-  if (confirmSelf !== 'true') {
-    fs.unlink(req.file.path, () => {});
-    return res.status(400).json({ error: 'You can only post a cat you have permission to share.' });
-  }
-  if (confirmAdult !== 'true') {
-    fs.unlink(req.file.path, () => {});
-    return res.status(400).json({ error: 'Please confirm this photo is safe for all ages.' });
-  }
-  const opening = Number(rating);
-  const post = {
-    id: crypto.randomUUID(),
-    name: name.trim().slice(0, 40),
-    caption: (caption || '').trim().slice(0, 200),
-    photo: req.file.filename,
-    createdAt: new Date().toISOString(),
-    ratings: Number.isFinite(opening) ? [Math.min(100, Math.max(0, opening))] : [],
-    reports: 0,
+app.post('/api/posts', upload.single('photo'), async (req, res) => {
+  const cleanup = () => {
+    if (req.file && req.file.path) fs.unlink(req.file.path, () => {});
   };
-  const data = loadData();
-  data.posts.push(post);
-  saveData(data);
-  res.status(201).json({ post: summarize(post) });
+  try {
+    const { name, caption, rating, confirmSelf, confirmAdult } = req.body;
+    if (!req.file) return res.status(400).json({ error: 'Please choose a photo.' });
+    if (!name || !name.trim()) {
+      cleanup();
+      return res.status(400).json({ error: 'Please add a display name.' });
+    }
+    if (confirmSelf !== 'true') {
+      cleanup();
+      return res.status(400).json({ error: 'You can only post a cat you have permission to share.' });
+    }
+    if (confirmAdult !== 'true') {
+      cleanup();
+      return res.status(400).json({ error: 'Please confirm this photo is safe for all ages.' });
+    }
+    let photo;
+    let photoPublicId = null;
+    if (USE_CLOUDINARY) {
+      const result = await uploadToCloudinary(req.file.buffer);
+      photo = result.secure_url;
+      photoPublicId = result.public_id;
+    } else {
+      photo = '/uploads/' + req.file.filename;
+    }
+    const opening = Number(rating);
+    const post = {
+      id: crypto.randomUUID(),
+      name: name.trim().slice(0, 40),
+      caption: (caption || '').trim().slice(0, 200),
+      photo,
+      photoPublicId,
+      createdAt: new Date().toISOString(),
+      ratings: Number.isFinite(opening) ? [Math.min(100, Math.max(0, opening))] : [],
+      reports: 0,
+    };
+    await insertPost(post);
+    res.status(201).json({ post: summarize(post) });
+  } catch (err) {
+    cleanup();
+    console.error(err);
+    res.status(500).json({ error: 'Something went wrong posting your cat.' });
+  }
 });
 
 // Rate a post on the cute <-> beautiful spectrum (0-100).
-app.post('/api/posts/:id/rate', (req, res) => {
-  const rating = Number(req.body.rating);
-  if (!Number.isFinite(rating) || rating < 0 || rating > 100) {
-    return res.status(400).json({ error: 'Rating must be between 0 and 100.' });
+app.post('/api/posts/:id/rate', async (req, res) => {
+  try {
+    const rating = Number(req.body.rating);
+    if (!Number.isFinite(rating) || rating < 0 || rating > 100) {
+      return res.status(400).json({ error: 'Rating must be between 0 and 100.' });
+    }
+    const post = await getPost(req.params.id);
+    if (!post) return res.status(404).json({ error: 'Post not found.' });
+    post.ratings.push(Math.round(rating));
+    await updatePost(post);
+    res.json({ post: summarize(post) });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Something went wrong saving your rating.' });
   }
-  const data = loadData();
-  const post = data.posts.find((p) => p.id === req.params.id);
-  if (!post) return res.status(404).json({ error: 'Post not found.' });
-  post.ratings.push(Math.round(rating));
-  saveData(data);
-  res.json({ post: summarize(post) });
 });
 
 // Report a post. Three reports hide it until the admin reviews it.
-app.post('/api/posts/:id/report', (req, res) => {
-  const data = loadData();
-  const post = data.posts.find((p) => p.id === req.params.id);
-  if (!post) return res.status(404).json({ error: 'Post not found.' });
-  post.reports = (post.reports || 0) + 1;
-  saveData(data);
-  res.json({ ok: true, reports: post.reports });
+app.post('/api/posts/:id/report', async (req, res) => {
+  try {
+    const post = await getPost(req.params.id);
+    if (!post) return res.status(404).json({ error: 'Post not found.' });
+    post.reports = (post.reports || 0) + 1;
+    await updatePost(post);
+    res.json({ ok: true, reports: post.reports });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Something went wrong saving your report.' });
+  }
 });
 
 // Admin: remove a post. Requires the x-admin-key header to match ADMIN_KEY.
-app.delete('/api/posts/:id', (req, res) => {
-  if (!ADMIN_KEY || req.get('x-admin-key') !== ADMIN_KEY) {
-    return res.status(403).json({ error: 'Admin key required.' });
+app.delete('/api/posts/:id', async (req, res) => {
+  try {
+    if (!ADMIN_KEY || req.get('x-admin-key') !== ADMIN_KEY) {
+      return res.status(403).json({ error: 'Admin key required.' });
+    }
+    const post = await getPost(req.params.id);
+    if (!post) return res.status(404).json({ error: 'Post not found.' });
+    await deletePost(post);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Something went wrong removing that post.' });
   }
-  const data = loadData();
-  const idx = data.posts.findIndex((p) => p.id === req.params.id);
-  if (idx === -1) return res.status(404).json({ error: 'Post not found.' });
-  const [removed] = data.posts.splice(idx, 1);
-  fs.unlink(path.join(UPLOAD_DIR, removed.photo), () => {});
-  saveData(data);
-  res.json({ ok: true });
 });
 
 // Admin: see hidden (reported) posts.
-app.get('/api/admin/hidden', (req, res) => {
-  if (!ADMIN_KEY || req.get('x-admin-key') !== ADMIN_KEY) {
-    return res.status(403).json({ error: 'Admin key required.' });
+app.get('/api/admin/hidden', async (req, res) => {
+  try {
+    if (!ADMIN_KEY || req.get('x-admin-key') !== ADMIN_KEY) {
+      return res.status(403).json({ error: 'Admin key required.' });
+    }
+    const posts = (await listPosts()).filter((p) => (p.reports || 0) >= 3).map(summarize);
+    res.json({ posts });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Something went wrong loading hidden posts.' });
   }
-  const data = loadData();
-  res.json({ posts: data.posts.filter((p) => (p.reports || 0) >= 3).map(summarize) });
 });
 
 // Multer / upload errors
@@ -180,5 +356,6 @@ app.use((err, req, res, next) => {
 });
 
 app.listen(PORT, () => {
-  console.log(`Cute-iful is running on port ${PORT}`);
+  console.log(`Cute-iful Cats is running on port ${PORT}`);
+  console.log(`Storage: database=${USE_DB ? 'Postgres' : 'local file'}, photos=${USE_CLOUDINARY ? 'Cloudinary' : 'local disk'}`);
 });
