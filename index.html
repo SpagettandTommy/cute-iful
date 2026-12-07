@@ -321,13 +321,21 @@ function renderBoard(board) {
     </div>`).join('');
 }
 
+// One rating per visitor per cat, remembered in this browser.
+function myRating(id) {
+  const v = localStorage.getItem('rated_' + id);
+  return v === null ? null : Number(v);
+}
+
 function renderFeed(posts) {
   const el = $('feed');
   if (!posts.length) {
     el.innerHTML = '<div class="empty">Nothing here yet — be the first to post your cat.</div>';
     return;
   }
-  el.innerHTML = posts.map(p => `
+  el.innerHTML = posts.map(p => {
+    const mine = myRating(p.id);
+    return `
     <div class="card post" data-id="${p.id}">
       <img class="photo" src="${p.photo}" alt="Photo of ${esc(p.name)}">
       <div class="body">
@@ -340,16 +348,17 @@ function renderFeed(posts) {
           <span class="balance">Balance <b>${p.balance === null ? '—' : p.balance}</b></span>
         </div>
         <div class="rate-row">
-          <input type="range" min="0" max="100" value="50" aria-label="Rate cute to beautiful">
-          <button class="small" onclick="rate(this)">Rate it</button>
+          <input type="range" min="0" max="100" value="${mine === null ? 50 : mine}" aria-label="Rate cute to beautiful">
+          <button class="small" onclick="rate(this)">${mine === null ? 'Rate it' : 'Update rating'}</button>
         </div>
         <div class="foot">
-          <span class="msg rate-msg" style="margin:0"></span>
+          <span class="msg rate-msg" style="margin:0">${mine === null ? '' : 'You rated this cat.'}</span>
           ${isAdmin() ? '<button class="small danger" onclick="deletePost(this)">Delete</button>' : ''}
           <button class="small ghost" onclick="report(this)">Report</button>
         </div>
       </div>
-    </div>`).join('');
+    </div>`;
+  }).join('');
 }
 
 async function rate(btn) {
@@ -362,8 +371,11 @@ async function rate(btn) {
     body: JSON.stringify({ rating: Number(slider.value) }),
   });
   if (res.ok) {
-    msg.textContent = 'Rating counted!';
+    const data = await res.json().catch(() => ({}));
+    localStorage.setItem('rated_' + card.dataset.id, String(slider.value));
+    msg.textContent = data.updated ? 'Rating updated!' : 'Rating counted!';
     msg.className = 'msg ok rate-msg';
+    btn.textContent = 'Update rating';
     setTimeout(loadAll, 600);
   } else {
     const e = await res.json().catch(() => ({}));

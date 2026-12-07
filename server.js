@@ -279,6 +279,10 @@ app.post('/api/posts', upload.single('photo'), async (req, res) => {
       reports: 0,
     };
     await insertPost(post);
+    // The poster's opening rating is their one rating for this cat.
+    if (post.ratings.length) {
+      res.cookie(`rated_${post.id}`, String(post.ratings[0]), RATED_COOKIE);
+    }
     res.status(201).json({ post: summarize(post) });
   } catch (err) {
     cleanup();
@@ -286,6 +290,27 @@ app.post('/api/posts', upload.single('photo'), async (req, res) => {
     res.status(500).json({ error: 'Something went wrong posting your cat.' });
   }
 });
+
+// One rating per visitor per post, tracked with a cookie (no accounts).
+// The cookie stores the visitor's last rating value for that post, so
+// re-rating replaces their old rating instead of adding another one.
+// Honest limit: it stops repeat ratings from the same browser. Someone
+// who clears cookies or switches browsers can rate again — without user
+// accounts there is no stronger check.
+function readRatedCookie(req, postId) {
+  const header = req.headers.cookie || '';
+  const prefix = `rated_${postId}=`;
+  for (const part of header.split(';')) {
+    const c = part.trim();
+    if (c.startsWith(prefix)) {
+      const v = Number(c.slice(prefix.length));
+      return Number.isFinite(v) ? v : null;
+    }
+  }
+  return null;
+}
+
+const RATED_COOKIE = { maxAge: 365 * 24 * 60 * 60 * 1000, sameSite: 'lax', path: '/' };
 
 // Rate a post on the cute <-> beautiful spectrum (0-100).
 app.post('/api/posts/:id/rate', async (req, res) => {
@@ -296,9 +321,19 @@ app.post('/api/posts/:id/rate', async (req, res) => {
     }
     const post = await getPost(req.params.id);
     if (!post) return res.status(404).json({ error: 'Post not found.' });
-    post.ratings.push(Math.round(rating));
+    const value = Math.round(rating);
+    const previous = readRatedCookie(req, post.id);
+    if (previous !== null) {
+      // Already rated: replace their old rating, don't add a second one.
+      const idx = post.ratings.indexOf(previous);
+      if (idx !== -1) post.ratings[idx] = value;
+      else post.ratings.push(value);
+    } else {
+      post.ratings.push(value);
+    }
     await updatePost(post);
-    res.json({ post: summarize(post) });
+    res.cookie(`rated_${post.id}`, String(value), RATED_COOKIE);
+    res.json({ post: summarize(post), updated: previous !== null });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Something went wrong saving your rating.' });
