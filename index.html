@@ -147,6 +147,31 @@
     font-size: 0.72rem; font-weight: 700; padding: 0.12rem 0.55rem;
     vertical-align: middle; margin-left: 0.4rem;
   }
+  .comments-toggle {
+    width: 100%; text-align: left; background: none; border: none;
+    color: var(--pink-dark); font-weight: 700; font-size: 0.9rem;
+    padding: 0.55rem 0 0; margin-top: 0.7rem; border-top: 1px solid var(--line);
+  }
+  .comments-toggle:hover { background: none; color: var(--pink); }
+  .comments { margin-top: 0.7rem; }
+  .comment { padding: 0.5rem 0; border-top: 1px solid var(--line); font-size: 0.9rem; }
+  .comment .who-line { display: flex; justify-content: space-between; align-items: baseline; gap: 0.5rem; }
+  .comment b { font-size: 0.85rem; }
+  .comment .when { font-size: 0.75rem; color: var(--muted); white-space: nowrap; }
+  .comment p { margin-top: 0.15rem; overflow-wrap: anywhere; }
+  .comment .actions { margin-top: 0.25rem; display: flex; gap: 0.8rem; }
+  .comment .actions button {
+    background: none; border: none; color: var(--muted);
+    font-size: 0.78rem; font-weight: 600; padding: 0; margin: 0;
+  }
+  .comment .actions button:hover { color: var(--pink-dark); background: none; }
+  .comment .actions button.danger-link { color: #b3261e; }
+  .comment-form { margin-top: 0.7rem; }
+  .comment-form input[type="text"], .comment-form textarea { font-size: 0.9rem; }
+  .comment-form .row { display: flex; gap: 0.6rem; align-items: center; margin-top: 0.5rem; }
+  .comment-form .row input[type="text"] { flex: 1; }
+  .comment-form button { margin-top: 0; padding: 0.5rem 1.2rem; font-size: 0.88rem; }
+  .comment-form .msg { margin-top: 0.4rem; }
 </style>
 </head>
 <body>
@@ -356,6 +381,8 @@ function renderFeed(posts) {
           ${isAdmin() ? '<button class="small danger" onclick="deletePost(this)">Delete</button>' : ''}
           <button class="small ghost" onclick="report(this)">Report</button>
         </div>
+        <button class="comments-toggle" data-count="${p.commentCount || 0}" onclick="toggleComments(this)">💬 Comments (${p.commentCount || 0})</button>
+        <div class="comments" style="display:none"></div>
       </div>
     </div>`;
   }).join('');
@@ -392,6 +419,110 @@ async function report(btn) {
     btn.textContent = 'Reported';
     btn.disabled = true;
     setTimeout(loadAll, 800);
+  }
+}
+
+// ---------- comments ----------
+
+function commentDate(iso) {
+  const d = new Date(iso);
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+async function toggleComments(btn) {
+  const card = btn.closest('.post');
+  const box = card.querySelector('.comments');
+  const open = box.style.display !== 'none';
+  const count = btn.dataset.count || '0';
+  if (open) {
+    box.style.display = 'none';
+    btn.textContent = `💬 Comments (${count})`;
+    return;
+  }
+  box.style.display = '';
+  btn.textContent = `Hide comments (${count})`;
+  await loadComments(card);
+}
+
+async function loadComments(card) {
+  const box = card.querySelector('.comments');
+  const toggle = card.querySelector('.comments-toggle');
+  box.innerHTML = '<div class="empty" style="padding:0.8rem">Loading comments…</div>';
+  const res = await fetch(`/api/posts/${card.dataset.id}/comments`);
+  const data = await res.json().catch(() => ({}));
+  const comments = data.comments || [];
+  toggle.dataset.count = String(comments.length);
+  toggle.textContent = `Hide comments (${comments.length})`;
+  box.innerHTML = `
+    ${comments.length ? comments.map(c => `
+      <div class="comment" data-id="${c.id}">
+        <div class="who-line"><b>${esc(c.name)}</b><span class="when">${commentDate(c.createdAt)}</span></div>
+        <p>${esc(c.text)}</p>
+        <div class="actions">
+          <button onclick="reportComment(this)">Report</button>
+          ${isAdmin() ? '<button class="danger-link" onclick="deleteComment(this)">Delete</button>' : ''}
+        </div>
+      </div>`).join('') : '<div class="empty" style="padding:0.8rem">No comments yet — say something nice!</div>'}
+    <div class="comment-form">
+      <input type="text" class="c-name" maxlength="40" placeholder="Your name (optional)">
+      <textarea class="c-text" rows="2" maxlength="300" placeholder="Leave a comment…"></textarea>
+      <div class="row">
+        <button onclick="submitComment(this)">Post comment</button>
+        <span class="msg c-msg" style="margin:0"></span>
+      </div>
+    </div>`;
+}
+
+async function submitComment(btn) {
+  const card = btn.closest('.post');
+  const box = card.querySelector('.comments');
+  const nameEl = box.querySelector('.c-name');
+  const textEl = box.querySelector('.c-text');
+  const msg = box.querySelector('.c-msg');
+  const res = await fetch(`/api/posts/${card.dataset.id}/comments`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: nameEl.value, text: textEl.value }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.ok) {
+    nameEl.value = '';
+    textEl.value = '';
+    await loadComments(card);
+  } else {
+    msg.textContent = data.error || 'Something went wrong.';
+    msg.className = 'msg err c-msg';
+  }
+}
+
+async function reportComment(btn) {
+  const el = btn.closest('.comment');
+  if (!confirm('Report this comment for review?')) return;
+  const res = await fetch(`/api/comments/${el.dataset.id}/report`, { method: 'POST' });
+  if (res.ok) {
+    const card = btn.closest('.post');
+    await loadComments(card);
+  }
+}
+
+async function deleteComment(btn) {
+  const el = btn.closest('.comment');
+  if (!confirm('Delete this comment permanently?')) return;
+  const res = await fetch(`/api/comments/${el.dataset.id}`, {
+    method: 'DELETE',
+    headers: { 'x-admin-key': adminKey },
+  });
+  if (res.ok) {
+    const card = btn.closest('.post');
+    await loadComments(card);
+  } else if (res.status === 403) {
+    alert('Admin key rejected. Signing out of admin mode.');
+    adminKey = '';
+    sessionStorage.removeItem('cuteiful_admin');
+    updateAdminUI();
+    loadAll();
+  } else {
+    alert('Could not delete that comment.');
   }
 }
 

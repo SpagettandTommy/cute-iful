@@ -47,6 +47,18 @@ if (USE_DB) {
       )`
     )
     .catch((err) => console.error('Database setup failed:', err.message));
+  pool
+    .query(
+      `CREATE TABLE IF NOT EXISTS comments (
+        id TEXT PRIMARY KEY,
+        post_id TEXT NOT NULL,
+        name TEXT NOT NULL DEFAULT 'Anonymous',
+        text TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        reports INTEGER NOT NULL DEFAULT 0
+      )`
+    )
+    .catch((err) => console.error('Comments table setup failed:', err.message));
 }
 
 let cloudinary = null;
@@ -137,10 +149,12 @@ async function updatePost(post) {
 
 async function deletePost(post) {
   if (USE_DB) {
+    await pool.query('DELETE FROM comments WHERE post_id = $1', [post.id]);
     await pool.query('DELETE FROM posts WHERE id = $1', [post.id]);
   } else {
     const data = loadData();
     data.posts = data.posts.filter((p) => p.id !== post.id);
+    data.comments = (data.comments || []).filter((c) => c.postId !== post.id);
     saveData(data);
     if (post.photo && post.photo.startsWith('/uploads/')) {
       fs.unlink(path.join(UPLOAD_DIR, path.basename(post.photo)), () => {});
@@ -148,6 +162,90 @@ async function deletePost(post) {
   }
   if (USE_CLOUDINARY && post.photoPublicId) {
     cloudinary.uploader.destroy(post.photoPublicId).catch(() => {});
+  }
+}
+
+// ---------- comments ----------
+function rowToComment(row) {
+  return {
+    id: row.id,
+    postId: row.post_id,
+    name: row.name,
+    text: row.text,
+    createdAt: new Date(row.created_at).toISOString(),
+    reports: row.reports || 0,
+  };
+}
+
+async function listComments(postId) {
+  if (USE_DB) {
+    const { rows } = await pool.query(
+      'SELECT * FROM comments WHERE post_id = $1 ORDER BY created_at ASC',
+      [postId]
+    );
+    return rows.map(rowToComment);
+  }
+  return (loadData().comments || []).filter((c) => c.postId === postId);
+}
+
+async function commentCounts() {
+  if (USE_DB) {
+    const { rows } = await pool.query(
+      'SELECT post_id, COUNT(*)::int AS n FROM comments WHERE reports < 3 GROUP BY post_id'
+    );
+    return Object.fromEntries(rows.map((r) => [r.post_id, r.n]));
+  }
+  const counts = {};
+  for (const c of loadData().comments || []) {
+    if ((c.reports || 0) < 3) counts[c.postId] = (counts[c.postId] || 0) + 1;
+  }
+  return counts;
+}
+
+async function insertComment(comment) {
+  if (USE_DB) {
+    await pool.query(
+      `INSERT INTO comments (id, post_id, name, text, created_at, reports)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [comment.id, comment.postId, comment.name, comment.text, comment.createdAt, comment.reports]
+    );
+    return;
+  }
+  const data = loadData();
+  data.comments = data.comments || [];
+  data.comments.push(comment);
+  saveData(data);
+}
+
+async function getComment(id) {
+  if (USE_DB) {
+    const { rows } = await pool.query('SELECT * FROM comments WHERE id = $1', [id]);
+    return rows.length ? rowToComment(rows[0]) : null;
+  }
+  return (loadData().comments || []).find((c) => c.id === id) || null;
+}
+
+async function updateComment(comment) {
+  if (USE_DB) {
+    await pool.query('UPDATE comments SET reports = $2 WHERE id = $1', [
+      comment.id,
+      comment.reports,
+    ]);
+    return;
+  }
+  const data = loadData();
+  const idx = (data.comments || []).findIndex((c) => c.id === comment.id);
+  if (idx !== -1) data.comments[idx] = comment;
+  saveData(data);
+}
+
+async function deleteComment(comment) {
+  if (USE_DB) {
+    await pool.query('DELETE FROM comments WHERE id = $1', [comment.id]);
+  } else {
+    const data = loadData();
+    data.comments = (data.comments || []).filter((c) => c.id !== comment.id);
+    saveData(data);
   }
 }
 
@@ -210,9 +308,11 @@ app.use(express.static(path.join(__dirname, 'public')));
 // List posts (newest first). Posts with 3+ reports are hidden pending review.
 app.get('/api/posts', async (req, res) => {
   try {
+    const counts = await commentCounts();
     const posts = (await listPosts())
       .filter((p) => (p.reports || 0) < 3)
       .map(summarize)
+      .map((p) => ({ ...p, commentCount: counts[p.id] || 0 }))
       .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
     res.json({ posts });
   } catch (err) {
@@ -351,6 +451,78 @@ app.post('/api/posts/:id/report', async (req, res) => {
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Something went wrong saving your report.' });
+  }
+});
+
+// ---------- comments ----------
+
+// List a post's comments (oldest first). Comments with 3+ reports are hidden.
+app.get('/api/posts/:id/comments', async (req, res) => {
+  try {
+    const post = await getPost(req.params.id);
+    if (!post) return res.status(404).json({ error: 'Post not found.' });
+    const comments = (await listComments(post.id)).filter((c) => (c.reports || 0) < 3);
+    res.json({ comments });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Something went wrong loading comments.' });
+  }
+});
+
+// Add a comment to a post. Name is optional (defaults to Anonymous).
+app.post('/api/posts/:id/comments', async (req, res) => {
+  try {
+    const post = await getPost(req.params.id);
+    if (!post) return res.status(404).json({ error: 'Post not found.' });
+    const text = (req.body.text || '').trim();
+    if (!text) return res.status(400).json({ error: 'Write something first.' });
+    if (text.length > 300) {
+      return res.status(400).json({ error: 'Comments are limited to 300 characters.' });
+    }
+    const name = (req.body.name || '').trim().slice(0, 40) || 'Anonymous';
+    const comment = {
+      id: crypto.randomUUID(),
+      postId: post.id,
+      name,
+      text,
+      createdAt: new Date().toISOString(),
+      reports: 0,
+    };
+    await insertComment(comment);
+    res.status(201).json({ comment });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Something went wrong saving your comment.' });
+  }
+});
+
+// Report a comment. Three reports hide it until the admin reviews it.
+app.post('/api/comments/:id/report', async (req, res) => {
+  try {
+    const comment = await getComment(req.params.id);
+    if (!comment) return res.status(404).json({ error: 'Comment not found.' });
+    comment.reports = (comment.reports || 0) + 1;
+    await updateComment(comment);
+    res.json({ ok: true, reports: comment.reports });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Something went wrong saving your report.' });
+  }
+});
+
+// Admin: remove a comment. Requires the x-admin-key header to match ADMIN_KEY.
+app.delete('/api/comments/:id', async (req, res) => {
+  try {
+    if (!ADMIN_KEY || req.get('x-admin-key') !== ADMIN_KEY) {
+      return res.status(403).json({ error: 'Admin key required.' });
+    }
+    const comment = await getComment(req.params.id);
+    if (!comment) return res.status(404).json({ error: 'Comment not found.' });
+    await deleteComment(comment);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Something went wrong removing that comment.' });
   }
 });
 
