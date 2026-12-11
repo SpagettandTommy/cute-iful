@@ -59,6 +59,17 @@ if (USE_DB) {
       )`
     )
     .catch((err) => console.error('Comments table setup failed:', err.message));
+  pool
+    .query(
+      `CREATE TABLE IF NOT EXISTS visits (
+        id SERIAL PRIMARY KEY,
+        day DATE NOT NULL,
+        kind TEXT NOT NULL,
+        post_id TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`
+    )
+    .catch((err) => console.error('Visits table setup failed:', err.message));
 }
 
 let cloudinary = null;
@@ -249,6 +260,37 @@ async function deleteComment(comment) {
   }
 }
 
+// ---------- visits ----------
+// Traffic counter: one counted site visit per visitor per day (the vc_day
+// cookie holds the UTC date already counted), plus one view per cat card
+// actually seen (once per page load per cat). Admin visits are not counted.
+async function recordVisit(visit) {
+  if (USE_DB) {
+    await pool.query('INSERT INTO visits (day, kind, post_id) VALUES ($1, $2, $3)', [
+      visit.day,
+      visit.kind,
+      visit.postId || null,
+    ]);
+    return;
+  }
+  const data = loadData();
+  data.visits = data.visits || [];
+  data.visits.push({ ...visit, createdAt: new Date().toISOString() });
+  saveData(data);
+}
+
+async function listVisits() {
+  if (USE_DB) {
+    const { rows } = await pool.query('SELECT day, kind, post_id FROM visits');
+    return rows.map((r) => ({
+      day: r.day instanceof Date ? r.day.toISOString().slice(0, 10) : String(r.day).slice(0, 10),
+      kind: r.kind,
+      postId: r.post_id,
+    }));
+  }
+  return (loadData().visits || []).map((v) => ({ day: v.day, kind: v.kind, postId: v.postId }));
+}
+
 // Slider scale: 0 = fully cute, 100 = fully beautiful. 50 = perfect balance.
 function summarize(post) {
   const ratings = post.ratings || [];
@@ -334,6 +376,33 @@ app.get('/api/leaderboard', async (req, res) => {
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Something went wrong loading the board.' });
+  }
+});
+
+// Record a site visit (once per visitor per day) or a cat view (once per
+// page load per cat). Admin visits are not counted.
+app.post('/api/visit', async (req, res) => {
+  try {
+    if (ADMIN_KEY && req.get('x-admin-key') === ADMIN_KEY) {
+      return res.json({ ok: true, counted: false });
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const postId = (req.body && req.body.postId) || null;
+    if (!postId) {
+      const seen = (req.headers.cookie || '')
+        .split(';')
+        .map((c) => c.trim())
+        .find((c) => c.startsWith('vc_day='));
+      if (seen && seen.slice('vc_day='.length) === today) {
+        return res.json({ ok: true, counted: false });
+      }
+      res.cookie('vc_day', today, { maxAge: 24 * 60 * 60 * 1000, sameSite: 'lax', path: '/' });
+    }
+    await recordVisit({ day: today, kind: postId ? 'view' : 'visit', postId });
+    res.json({ ok: true, counted: true });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Something went wrong recording the visit.' });
   }
 });
 
@@ -553,6 +622,47 @@ app.get('/api/admin/hidden', async (req, res) => {
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Something went wrong loading hidden posts.' });
+  }
+});
+
+// Admin: traffic stats — total visits, visits by day (last 30 days),
+// today's visits, and the most-viewed cats.
+app.get('/api/admin/stats', async (req, res) => {
+  try {
+    if (!ADMIN_KEY || req.get('x-admin-key') !== ADMIN_KEY) {
+      return res.status(403).json({ error: 'Admin key required.' });
+    }
+    const visits = await listVisits();
+    const siteVisits = visits.filter((v) => v.kind === 'visit');
+    const today = new Date().toISOString().slice(0, 10);
+    const byDayMap = {};
+    for (const v of siteVisits) byDayMap[v.day] = (byDayMap[v.day] || 0) + 1;
+    const byDay = Object.entries(byDayMap)
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .slice(-30)
+      .map(([day, count]) => ({ day, count }));
+    const viewMap = {};
+    for (const v of visits) {
+      if (v.kind === 'view' && v.postId) viewMap[v.postId] = (viewMap[v.postId] || 0) + 1;
+    }
+    const posts = await listPosts();
+    const topPosts = Object.entries(viewMap)
+      .map(([id, views]) => {
+        const p = posts.find((x) => x.id === id);
+        return p ? { id, name: p.name, photo: p.photo, views } : null;
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.views - a.views)
+      .slice(0, 5);
+    res.json({
+      total: siteVisits.length,
+      today: byDayMap[today] || 0,
+      byDay,
+      topPosts,
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Something went wrong loading traffic stats.' });
   }
 });
 

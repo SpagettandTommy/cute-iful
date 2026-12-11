@@ -225,6 +225,11 @@
     <div class="feed" id="hiddenFeed"><div class="empty">No hidden posts.</div></div>
   </section>
 
+  <section id="statsSection" style="display:none">
+    <h2>Traffic</h2>
+    <div class="card" id="statsBox"><div class="empty">Loading traffic…</div></div>
+  </section>
+
 </main>
 <footer>
   Cute-iful Cats is for cat lovers of all ages. Only post cats you have permission to share.<br>
@@ -245,6 +250,7 @@ function updateAdminUI() {
   $('adminBtn').textContent = isAdmin() ? 'Exit admin' : 'Admin';
   $('adminState').textContent = isAdmin() ? 'Admin mode on' : '';
   $('hiddenSection').style.display = isAdmin() ? '' : 'none';
+  $('statsSection').style.display = isAdmin() ? '' : 'none';
 }
 
 async function toggleAdmin() {
@@ -327,6 +333,30 @@ async function loadAll() {
   renderBoard(boardRes.board || []);
   renderFeed(feedRes.posts || []);
   loadHidden();
+  loadStats();
+}
+
+async function loadStats() {
+  const box = $('statsBox');
+  if (!isAdmin()) return;
+  const res = await fetch('/api/admin/stats', { headers: { 'x-admin-key': adminKey } });
+  if (!res.ok) {
+    box.innerHTML = '<div class="empty">Could not load traffic.</div>';
+    return;
+  }
+  const s = await res.json();
+  const days = (s.byDay || []).slice(-14).reverse();
+  box.innerHTML = `
+    <div class="stats" style="margin-top:0"><span>Total visits</span><span class="balance"><b>${s.total}</b></span></div>
+    <div class="stats"><span>Visits today</span><span class="balance"><b>${s.today}</b></span></div>
+    ${days.length ? `<h3 style="margin-top:1rem;font-size:1rem">Last 14 days</h3>` + days.map(d => `
+      <div class="board-row"><div class="who"><b>${d.day}</b></div><div class="score">${d.count}</div></div>`).join('') : '<div class="empty">No visits counted yet — counting starts now.</div>'}
+    ${(s.topPosts || []).length ? `<h3 style="margin-top:1rem;font-size:1rem">Most-viewed cats</h3>` + s.topPosts.map((p, i) => `
+      <div class="board-row">
+        <img src="${p.photo}" alt="">
+        <div class="who"><b>${i + 1}. ${esc(p.name)}</b></div>
+        <div class="score">${p.views}</div>
+      </div>`).join('') : ''}`;
 }
 
 function renderBoard(board) {
@@ -386,6 +416,7 @@ function renderFeed(posts) {
       </div>
     </div>`;
   }).join('');
+  observeCards();
 }
 
 async function rate(btn) {
@@ -524,6 +555,37 @@ async function deleteComment(btn) {
   } else {
     alert('Could not delete that comment.');
   }
+}
+
+// ---------- traffic counter ----------
+// One counted visit per visitor per day, plus one view per cat card
+// actually seen (once per page load per cat). Admin visits are not counted.
+function pingVisit(postId) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (adminKey) headers['x-admin-key'] = adminKey;
+  fetch('/api/visit', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(postId ? { postId } : {}),
+  }).catch(() => {});
+}
+pingVisit();
+
+const seenCards = new Set();
+const cardObserver = new IntersectionObserver((entries) => {
+  for (const e of entries) {
+    if (!e.isIntersecting) continue;
+    const card = e.target;
+    const id = card.dataset.id;
+    if (!id || seenCards.has(id)) continue;
+    seenCards.add(id);
+    cardObserver.unobserve(card);
+    pingVisit(id);
+  }
+}, { threshold: 0.5 });
+
+function observeCards() {
+  document.querySelectorAll('#feed .post').forEach((card) => cardObserver.observe(card));
 }
 
 $('postForm').addEventListener('submit', async (e) => {
